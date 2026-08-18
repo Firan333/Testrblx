@@ -1,0 +1,441 @@
+package com.stobi;
+
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import java.util.Random;
+
+public class MainActivity extends Activity {
+
+    private EditText etUrl;
+    private Button btnGo, btnDevTools, btnAkun, btnClearLog, btnSignupSim;
+    private WebView webView;
+
+    private LinearLayout logContainer;
+    private ScrollView scrollView;
+
+    private View dimOverlay;
+    private LinearLayout bottomPanel;
+    private boolean isPanelOpen = false;
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+
+        etUrl = findViewById(R.id.etUrl);
+        btnGo = findViewById(R.id.btnGo);
+        btnDevTools = findViewById(R.id.btnDevTools);
+        webView = findViewById(R.id.webView);
+
+        dimOverlay = findViewById(R.id.dimOverlay);
+        bottomPanel = findViewById(R.id.bottomPanel);
+
+        btnAkun = findViewById(R.id.btnAkun);
+        btnClearLog = findViewById(R.id.btnClearLog);
+        btnSignupSim = findViewById(R.id.btnSignupSim); 
+
+        logContainer = findViewById(R.id.logContainer);
+        scrollView = findViewById(R.id.scrollView);
+
+        setupWebView();
+
+        etUrl.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+                @Override
+                public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
+                    if (actionId == EditorInfo.IME_ACTION_GO) {
+                        loadWebsite();
+                        return true;
+                    }
+                    return false;
+                }
+            });
+
+        btnGo.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) { loadWebsite(); }
+            });
+
+        btnDevTools.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) { togglePanel(); }
+            });
+
+        dimOverlay.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) { closePanel(); }
+            });
+
+        if(btnAkun != null) {
+            btnAkun.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) { fillAutoAccountDetails(); }
+                });
+        }
+
+        btnClearLog.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    logContainer.removeAllViews();
+                    addSystemLog("Log dibersihkan.");
+                }
+            });
+
+        if(btnSignupSim != null) {
+            btnSignupSim.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) { 
+                        addSystemLog("Mencari CSRF Token di DOM...");
+                        String js = "javascript:(function() {" +
+                            "  var meta = document.querySelector('meta[name=\"csrf-token\"]');" +
+                            "  var token = meta ? meta.getAttribute('data-token') : '';" +
+                            "  AndroidDev.processSignupApi(token);" +
+                            "})();";
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+                            webView.evaluateJavascript(js, null);
+                        } else {
+                            webView.loadUrl(js);
+                        }
+                    }
+                });
+        }
+
+        // Buka halaman kosong atau Google sebagai default awal
+        webView.loadUrl("https://www.google.com");
+        addSystemLog("Network Spy aktif (Mobile Mode). Menunggu koneksi...");
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void setupWebView() {
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT); 
+
+        CookieManager cookieManager = CookieManager.getInstance();
+        cookieManager.setAcceptCookie(true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            cookieManager.setAcceptThirdPartyCookies(webView, true);
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        }
+
+        // Mode Mobile: Menghapus User-Agent PC dan membiarkan tampilan responsif bawaan
+        settings.setLoadWithOverviewMode(true);
+        settings.setUseWideViewPort(true);
+        settings.setSupportZoom(true);
+        settings.setBuiltInZoomControls(true);
+        settings.setDisplayZoomControls(false);
+
+        webView.addJavascriptInterface(new WebAppInterface(), "AndroidDev");
+
+        webView.setWebViewClient(new WebViewClient() {
+                @Override
+                public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                    super.onPageStarted(view, url, favicon);
+                    etUrl.setText(url);
+                    injectNetworkSpy();
+                }
+
+                @Override
+                public void onPageFinished(WebView view, String url) {
+                    super.onPageFinished(view, url);
+                    injectNetworkSpy();
+
+                    // Menyimpan cookies agar sesi tidak cepat hilang
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        CookieManager.getInstance().flush();
+                    }
+                }
+
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                    if (url.startsWith("http://")) {
+                        view.loadUrl(url.replace("http://", "https://"));
+                        return true;
+                    }
+                    view.loadUrl(url);
+                    return true;
+                }
+            });
+    }
+
+    private void injectNetworkSpy() {
+        String jsSpy = "javascript:(function() {\n" +
+            "    if(window.networkSpyInjected) return;\n" +
+            "    window.networkSpyInjected = true;\n" +
+
+            // 1. Intercept Fetch API
+            "    const origFetch = window.fetch;\n" +
+            "    window.fetch = async function(...args) {\n" +
+            "        try {\n" +
+            "            let url = ''; let method = 'GET'; let bodyStr = '';\n" +
+            "            if (args[0] instanceof Request) { url = args[0].url; method = args[0].method; } else {\n" +
+            "                url = String(args[0]);\n" +
+            "                if (args[1] && args[1].method) method = args[1].method;\n" +
+            "                if (args[1] && args[1].body && typeof args[1].body === 'string') { bodyStr = args[1].body; }\n" +
+            "            }\n" +
+            "            AndroidDev.logNetworkRequest('FETCH', method, url, bodyStr);\n" +
+            "        } catch(e) {}\n" +
+            "        return origFetch.apply(this, args);\n" +
+            "    };\n" +
+
+            // 2. Intercept XHR
+            "    const origOpen = XMLHttpRequest.prototype.open;\n" +
+            "    XMLHttpRequest.prototype.open = function(method, url) {\n" +
+            "        this._method = method; this._url = url; origOpen.apply(this, arguments);\n" +
+            "    };\n" +
+            "    const origSend = XMLHttpRequest.prototype.send;\n" +
+            "    XMLHttpRequest.prototype.send = function(body) {\n" +
+            "        let bodyStr = (body && typeof body === 'string') ? body : '';\n" +
+            "        AndroidDev.logNetworkRequest('XHR', this._method || 'UNKNOWN', this._url || 'UNKNOWN', bodyStr);\n" +
+            "        origSend.apply(this, arguments);\n" +
+            "    };\n" +
+
+            // 3. Intercept WebSocket (WSS)
+            "    const OrigWebSocket = window.WebSocket;\n" +
+            "    window.WebSocket = function(url, protocols) {\n" +
+            "        let ws;\n" +
+            "        if (protocols) { ws = new OrigWebSocket(url, protocols); } else { ws = new OrigWebSocket(url); }\n" +
+            "        const origWsSend = ws.send;\n" +
+            "        ws.send = function(data) {\n" +
+            "            let dataStr = '';\n" +
+            "            if (typeof data === 'string') {\n" +
+            "                dataStr = data;\n" +
+            "            } else {\n" +
+            "                dataStr = '[Data Biner / ArrayBuffer]';\n" +
+            "            }\n" +
+            "            AndroidDev.logNetworkRequest('WEBSOCKET', 'SEND', ws.url, dataStr);\n" +
+            "            return origWsSend.apply(this, arguments);\n" +
+            "        };\n" +
+            "        return ws;\n" +
+            "    };\n" +
+            "    window.WebSocket.prototype = OrigWebSocket.prototype;\n" +
+            "})();";
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            webView.evaluateJavascript(jsSpy, null);
+        } else {
+            webView.loadUrl(jsSpy);
+        }
+    }
+
+    public class WebAppInterface {
+
+        @JavascriptInterface
+        public void logNetworkRequest(final String type, final String method, final String url, final String body) {
+            String lowerUrl = url.toLowerCase();
+
+            // Filter ringan agar aplikasi tidak berat oleh asset statis
+            if (lowerUrl.contains(".png") || lowerUrl.contains(".jpg") || lowerUrl.contains(".jpeg") || 
+                lowerUrl.contains(".css") || lowerUrl.contains(".js") || lowerUrl.contains(".gif") || 
+                lowerUrl.contains(".svg") || lowerUrl.contains(".woff") || lowerUrl.contains(".ico")) {
+                return;
+            }
+
+            final boolean isTarget = type.equals("WEBSOCKET") || lowerUrl.contains("api") || lowerUrl.contains("trade") || lowerUrl.contains("order"); 
+
+            runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        addNetworkCard(type, method, url, body, isTarget);
+                    }
+                });
+        }
+
+        @JavascriptInterface
+        public void logSystemMsg(final String msg) {
+            addSystemLog(msg);
+        }
+
+        @JavascriptInterface
+        public void processSignupApi(final String csrfToken) {
+            if (csrfToken == null || csrfToken.isEmpty() || csrfToken.equals("null")) {
+                addSystemLog("ERROR: CSRF Token tidak ditemukan di HTML.");
+                return;
+            }
+            addSystemLog("CSRF Token Ditemukan: " + csrfToken);
+
+            new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            URL url = new URL("https://auth.roblox.com/v2/signup?urlLocale=id_id");
+                            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                            conn.setRequestMethod("POST");
+                            conn.setRequestProperty("Content-Type", "application/json");
+                            conn.setRequestProperty("X-CSRF-TOKEN", csrfToken); 
+
+                            String fullCookies = CookieManager.getInstance().getCookie("https://www.roblox.com");
+                            if(fullCookies != null) {
+                                conn.setRequestProperty("Cookie", fullCookies);
+                            }
+
+                            conn.setDoOutput(true);
+
+                            String user = "User" + (100000 + new Random().nextInt(899999));
+                            String pass = "Stb" + generateRandomString(4) + (1000 + new Random().nextInt(9000)) + "!";
+
+                            String jsonPayload = "{\"username\":\"" + user + "\",\"password\":\"" + pass + "\",\"birthday\":\"1998-05-06T17:00:00.000Z\",\"gender\":2,\"isTosAgreementBoxChecked\":true,\"locale\":\"id\",\"agreementIds\":[\"066671de-0a7f-4ea1-b9c4-0e26734c5694\",\"810ca406-3e52-417d-8bd6-a5ca3c55519d\"],\"auditSystemContent\":{\"capturedAuditContent\":{},\"additionalAuditContent\":{}},\"secureAuthenticationIntent\":{}}";
+
+                            try(OutputStream os = conn.getOutputStream()) {
+                                os.write(jsonPayload.getBytes("utf-8"));
+                            }
+
+                            final int code = conn.getResponseCode();
+                            runOnUiThread(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        addSystemLog("RESPON API SIGNUP ROBLOX: Code " + code);
+                                    }
+                                });
+                        } catch (final Exception e) {
+                            runOnUiThread(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        addSystemLog("Error Trigger API: " + e.getMessage());
+                                    }
+                                });
+                        }
+                    }
+                }).start();
+        }
+    }
+
+    private String generateRandomUsername(int length) {
+        String chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+        StringBuilder sb = new StringBuilder();
+        Random rand = new Random();
+        for (int i = 0; i < length; i++) {
+            sb.append(chars.charAt(rand.nextInt(chars.length())));
+        }
+        return sb.toString();
+    }
+
+    private String generateRandomString(int length) {
+        String chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        StringBuilder sb = new StringBuilder();
+        Random rand = new Random();
+        for (int i = 0; i < length; i++) {
+            sb.append(chars.charAt(rand.nextInt(chars.length())));
+        }
+        return sb.toString();
+    }
+
+    private void fillAutoAccountDetails() {
+        Random rand = new Random();
+        int monthIndex = rand.nextInt(12) + 1; 
+        int dayIndex = rand.nextInt(28) + 1; 
+        String year = String.valueOf(1990 + rand.nextInt(18)); 
+        String randomUsername = generateRandomUsername(rand.nextInt(4) + 7); 
+        String randomPassword = "Pass" + generateRandomString(4) + (100 + rand.nextInt(900)); 
+        int genderIndex = rand.nextInt(2);
+
+        addSystemLog("Memulai pengisian form secara natural...");
+
+        String js = "javascript:(function() {" +
+            "  var selects = document.querySelectorAll('select');" +
+            "  var inputs = document.querySelectorAll('input');" +
+            "  var genders = document.querySelectorAll('button[class*=\"gender-button\"], .gender-container button');" +
+            "  function simulateTyping(el, text, callback) {" +
+            "    let i = 0; el.value = '';" +
+            "    function typeNext() {" +
+            "      if(i < text.length) {" +
+            "        var nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;" +
+            "        if (nativeSetter) { nativeSetter.call(el, el.value + text.charAt(i)); } else { el.value += text.charAt(i); }" +
+            "        el.dispatchEvent(new Event('input', {bubbles: true}));" +
+            "        i++;" +
+            "        setTimeout(typeNext, 100 + Math.random() * 150);" + 
+            "      } else {" +
+            "        el.dispatchEvent(new Event('change', {bubbles: true}));" +
+            "        if(callback) setTimeout(callback, 500);" + 
+            "      }" +
+            "    }" +
+            "    typeNext();" +
+            "  }" +
+            "  var daySel, monthSel, yearSel, userInp, passInp;" +
+            "  if(selects.length >= 3) {" +
+            "    for(var i=0; i<3; i++) {" +
+            "      var len = selects[i].options.length;" +
+            "      if(len >= 12 && len <= 13) monthSel = selects[i];" +
+            "      else if(len >= 28 && len <= 32) daySel = selects[i];" +
+            "      else yearSel = selects[i];" +
+            "    }" +
+            "  }" +
+            "  for(var i=0; i<inputs.length; i++) {" +
+            "    var name = inputs[i].name ? inputs[i].name.toLowerCase() : '';" +
+            "    var type = inputs[i].type ? inputs[i].type.toLowerCase() : '';" +
+            "    if(name.includes('username')) userInp = inputs[i];" +
+            "    if(type === 'password') passInp = inputs[i];" +
+            "  }" +
+            "  function step1() { if(monthSel) { monthSel.selectedIndex = " + monthIndex + "; monthSel.dispatchEvent(new Event('change', {bubbles: true})); } setTimeout(step2, 600); }" + 
+            "  function step2() { if(daySel) { daySel.selectedIndex = " + dayIndex + "; daySel.dispatchEvent(new Event('change', {bubbles: true})); } setTimeout(step3, 600); }" + 
+            "  function step3() { if(yearSel) { " +
+            "    for(var i=0; i<yearSel.options.length; i++) { if(yearSel.options[i].text === '" + year + "' || yearSel.options[i].value === '" + year + "') { yearSel.selectedIndex = i; break; } }" +
+            "    yearSel.dispatchEvent(new Event('change', {bubbles: true}));" +
+            "  } setTimeout(step4, 800); }" + 
+            "  function step4() { if(userInp) simulateTyping(userInp, '" + randomUsername + "', step5); else step5(); }" +
+            "  function step5() { if(passInp) simulateTyping(passInp, '" + randomPassword + "', step6); else step6(); }" +
+            "  function step6() { if(genders.length >= 2) { genders[" + genderIndex + "].click(); } AndroidDev.logSystemMsg('Pengisian form selesai!'); }" +
+            "  step1();" + 
+            "})();";
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            webView.evaluateJavascript(js, null);
+        } else {
+            webView.loadUrl(js);
+        }
+    }
+
+    private void addSystemLog(final String message) {
+        runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    TextView tv = new TextView(MainActivity.this);
+                    String time = new SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(new Date());
+                    tv.setText("[" + time + "] " + message);
+                    tv.setTextColor(Color.parseColor("#00E676")); 
+                    tv.setTextSize(10f);
+                    tv.setPadding(0, 4, 0, 8);
+                    logContainer.addView(tv);
+                    scrollToBottom();
+                }
+            });
+    }
+
+    private void addNetworkCard(String type, String method, final String url, final String payload, boolean isTarget) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(16, 16, 16, 16);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+          
